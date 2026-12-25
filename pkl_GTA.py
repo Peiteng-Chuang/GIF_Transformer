@@ -1,159 +1,131 @@
-import os,sys,time,io
+import os, sys, time, pickle
 import cv2
-import pickle
-from PIL import Image
+import numpy as np
+from PIL import Image, ImageSequence
+
 
 class GTA(object):
 
     def __init__(self,
                  gif_path='./gif_to_transform/target.gif',          #GIF檔案的路徑，我將目標設為target.gif
-                 save_path='./gif_frame/',                          #GIF切片後的圖片存放路徑
-                 file_name = './frame_pkl/thebigpkl.pkl',           #寫入的巨大pkl文件路徑
+                 save_path='./gif_frame/',                          #GIF切片後的圖片存放路徑（僅 save_frames 除錯用）
+                 file_name = './frame_pkl/thebigpkl.pkl',           #ASCII 幀快取的 pkl 文件路徑
                  WIDTH = 120,                                       #設定輸出圖像寬度
                  HEIGHT = 37,                                       #設定輸出圖像高度
-                 ascii_char = "$$$$@@@@####****              "      # rickroll專用
+                 ascii_char = "$$$$@@@@####****              ",     # rickroll專用
+                 frame_delay = 0.040                                #每幀間隔秒數
                  ):
-        # 指定GIF 文件路徑
         self.gif_path = gif_path
-        self.save_path=save_path
+        self.save_path = save_path
         self.gif = Image.open(gif_path)
-        self.frame_count = self._count_frames()
+        self.frame_count = getattr(self.gif, 'n_frames', 1)
 
         self.file_name = file_name
         self.WIDTH = WIDTH # 寬
         self.HEIGHT = HEIGHT # 高
-        self.lines_to_read = self.HEIGHT
         #self.ascii_char ="   ._\"^\:=,;><~+=?][1  "        # 無牙龍專用
-        self.ascii_char = ascii_char 
-
-
-    def _count_frames(self):
-        frame_count = 0
-        while True:
-            try:
-                self.gif.seek(frame_count)
-                frame_count += 1
-            except EOFError:
-                break
-        self.gif.seek(0)  # 回到 GIF 文件的第一幀
-        return frame_count
+        self.ascii_char = ascii_char
+        self.frame_delay = frame_delay
+        self._lut = np.array(list(ascii_char))   # 灰階索引 -> 字元 查表
+        self.frames = None                       # 每一幀是一整個已經接好的字串
 
 
     def clear_screen(self):
-        # if os.name == 'posix':  # Unix/Linux/MacOS
-        #     os.system('clear')
-        # elif os.name == 'nt':  # Windows
-        #     os.system('cls')
         sys.stdout.write("\033[H\033[J")# 使用 ANSI 轉義序列來清除螢幕
         sys.stdout.flush()
 
 
-    def dancing(self):
-        while True:
-                # 使用內存緩存讀取和存儲大量文字
-            buffer = io.StringIO()
+    def _cache_key(self):
+        # GIF 內容或轉換參數有變動時，快取就會失效
+        st = os.stat(self.gif_path)
+        return (os.path.abspath(self.gif_path), st.st_mtime_ns, st.st_size,
+                self.WIDTH, self.HEIGHT, self.ascii_char)
 
+
+    def _frame_to_ascii(self, gray):
+        small = cv2.resize(gray, (self.WIDTH, self.HEIGHT)) # 將灰階圖縮小成指定大小
+        # 等同 int(gray_value / (256 / len))，但一次算完整張圖
+        idx = (small.astype(np.int32) * len(self._lut)) >> 8
+        chars = self._lut[idx]
+        return ''.join(''.join(row) + '\n' for row in chars)
+
+
+    def transform_imgtotxt(self):       #直接在記憶體中把 GIF 每一幀轉成 ASCII，並存成 pkl 快取
+        print(f"transform {self.frame_count} frames into pkl...")
+        frames = [self._frame_to_ascii(np.asarray(frame.convert('L')))
+                  for frame in ImageSequence.Iterator(self.gif)]
+
+        os.makedirs(os.path.dirname(self.file_name) or '.', exist_ok=True)
+        with open(self.file_name, 'wb') as file:
+            pickle.dump({'key': self._cache_key(), 'frames': frames}, file,
+                        protocol=pickle.HIGHEST_PROTOCOL)
+        self.frames = frames
+        return frames
+
+
+    def load_frames(self):              #快取有效就直接讀取，回傳是否成功
+        try:
             with open(self.file_name, 'rb') as file:
-                ascii_frames = pickle.load(file)
+                data = pickle.load(file)
+        except Exception:
+            return False
+        if isinstance(data, dict) and data.get('key') == self._cache_key():
+            self.frames = data['frames']
+            return True
+        return False
 
-            for frame in ascii_frames:
-                for line in frame:
-                    buffer.write(line + "\n")
-                # buffer.write("\n")  # 每個frame之間加一個空行，方便區分
 
-            buffer.seek(0)  # 將緩存指針移到開頭
+    def prepare(self):
+        if self.load_frames():
+            print(f"使用快取 {self.file_name}（{len(self.frames)} 幀）")
+        else:
+            self.transform_imgtotxt()
 
-            # while True:
-            #     buffer.seek(0)  # 每次循環將指針重置到緩存開頭
-            #     for _ in range(len(ascii_frames)):
-            #         for _ in range(self.HEIGHT):
-            #             line = buffer.readline()
-            #             sys.stdout.write(line)
-            #         sys.stdout.flush()
-            #         time.sleep(0.040)
-            #         self.clear_screen()
+
+    def dancing(self, stop_event=None):
+        """播放 ASCII 動畫；有給 stop_event 時，event 被 set 就停止，否則無限循環。"""
+        if self.frames is None:
+            self.prepare()
+        out = sys.stdout
+        out.write("\033[2J\033[?25l")       # 清畫面並隱藏游標
+        next_t = time.perf_counter()
+        try:
             while True:
-                buffer.seek(0)  # 每次循環將指針重置到緩存開頭
-                for frame in ascii_frames:
-                    sys.stdout.write("\033[H")  # 使用 ANSI 轉義序列將光標移到行首
-                    for line in frame:
-                        sys.stdout.write(line + "\n")
-                    sys.stdout.flush()
-                    time.sleep(0.040)
+                for frame in self.frames:
+                    if stop_event is not None and stop_event.is_set():
+                        return
+                    out.write("\033[H" + frame)   # 游標移回左上角，整幀一次寫出
+                    out.flush()
+                    # 依絕對時間排程，扣掉輸出花的時間，幀率才會穩定
+                    next_t += self.frame_delay
+                    delay = next_t - time.perf_counter()
+                    if delay > 0:
+                        if stop_event is not None:
+                            stop_event.wait(delay)
+                        else:
+                            time.sleep(delay)
+                    else:
+                        next_t = time.perf_counter()
+        finally:
+            out.write("\033[?25h")          # 恢復游標
+            out.flush()
 
-
-    def files_in_directory(self,directory):
-        try:
-            files = os.listdir(directory)
-            files = [file for file in files if os.path.isfile(os.path.join(directory, file))]
-            return files
-        except:
-            print("檔案不存在")
-            return 0
-
-
-    def count_files_in_directory(self,directory):
-        try:
-            files = os.listdir(directory)
-            files = [file for file in files if os.path.isfile(os.path.join(directory, file))]
-            file_count = len(files)
-            return file_count
-        except:
-            print("檔案不存在")
-            return 0
-
-
-    def get_char(self,gray_value):
-    
-        length = len(self.ascii_char) # 根據傳進來的灰階值判斷此位置要使用哪個字元
-        unit = 256.0 / length # 區分灰階範圍
-        return self.ascii_char[int(gray_value / unit)]
-
-    def transform_imgtotxt(self):       #將圖片轉成ASCII符號加入pkl
-        filepath = self.file_name
-        if os.path.exists(filepath):
-            os.remove(filepath)
-
-        ascii_frames = []
-        file_len = self.count_files_in_directory(self.save_path)
-        print(f"transform {file_len} images into pkl...")
-        for a1 in range(file_len):
-            frame_name = os.path.join(self.save_path, f'frame_{a1}.png')
-            img = cv2.imread(frame_name, cv2.IMREAD_GRAYSCALE) # 將圖片自動轉為灰階圖片
-            img = cv2.resize(img, (self.WIDTH, self.HEIGHT)) # 將灰階圖縮小成指定大小
-            txt_frame = []
-            for i in range(self.HEIGHT):
-                line = ''
-                for j in range(self.WIDTH):
-                    line += self.get_char(img[i][j]) # 轉為指定字符
-                txt_frame.append(line)
-            ascii_frames.append(txt_frame)
-
-        with open(filepath, 'wb') as file:
-            pickle.dump(ascii_frames, file)
 
     def clear_save_path(self):
         if os.path.exists(self.save_path):
-            files = os.listdir(self.save_path)
-            for f in files:
+            for f in os.listdir(self.save_path):
                 os.remove(os.path.join(self.save_path, f))
-                print(f"舊資料 '{self.save_path}{f}' 已成功删除。")
         else:
             os.makedirs(self.save_path)
-            print(f"新目錄 '{self.save_path}' 已成功創建。")
 
-    def save_frames(self):
+    def save_frames(self):              #除錯用：把 GIF 每一幀存成 PNG（播放流程已不需要）
         self.clear_save_path()
-        for i in range(self.frame_count):
-            self.gif.seek(i)
-            frame = self.gif.copy()
+        for i, frame in enumerate(ImageSequence.Iterator(self.gif)):
             frame.save(os.path.join(self.save_path, f'frame_{i}.png'))
-            print(f"Saved frame {i}")
-        print("All frames saved successfully.")
+        print(f"Saved {self.frame_count} frames.")
 
 
 if __name__=="__main__":
     g=GTA()
-    g.save_frames()         # 切割GIF成圖片
-    g.transform_imgtotxt()  # 將圖片轉成ASCII符號並保存為PKL文件
-    g.dancing()             # 從PKL文件中讀取ASCII符號並顯示動畫
+    g.prepare()     # 轉換或讀取快取
+    g.dancing()     # 顯示動畫（Ctrl+C 結束）
