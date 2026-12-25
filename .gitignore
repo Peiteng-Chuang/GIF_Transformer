@@ -1,0 +1,9 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Editor
+.vscode/
+
+# Generated ASCII frame cache (rebuilt automatically by pkl_GTA.prepare)
+frame_pkl/
